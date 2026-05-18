@@ -161,11 +161,15 @@ async def run_decay():
     """
     Decay formula (from PRD):
       urgency_score_eff = urgency_score_base * e^(-λ * hours_elapsed)
-    where λ = 0.05 (half-life ~14h for base-10 cards).
+                          + 0.5 * ln(report_count + 1)
+    where λ = 0.08 (half-life ≈ 8.7h for base-10 cards).
+
+    The report_count bonus ensures heavily-corroborated cards don't decay
+    into invisibility even if they're old.
 
     Cards with eff < 1.0 after more than 48h are staled.
     """
-    LAMBDA = 0.05
+    LAMBDA = 0.08
     STALE_THRESHOLD = 1.0
     STALE_AFTER_HOURS = 48
 
@@ -177,8 +181,9 @@ async def run_decay():
 
     for card in cards:
         hours_elapsed = (now - card.created_at).total_seconds() / 3600
-        new_eff = card.urgency_score_base * math.exp(-LAMBDA * hours_elapsed)
-        new_eff = max(0.0, round(new_eff, 1))
+        decay_base = card.urgency_score_base * math.exp(-LAMBDA * hours_elapsed)
+        report_bonus = 0.5 * math.log(card.report_count + 1)
+        new_eff = max(0.0, round(decay_base + report_bonus, 1))
 
         if new_eff != card.urgency_score_eff:
             if new_eff < STALE_THRESHOLD and hours_elapsed >= STALE_AFTER_HOURS:
@@ -279,7 +284,9 @@ async def _find_best_volunteer(card):
     )
     volunteers = [Volunteer.from_firestore(d.id, d.to_dict()) for d in docs]
     if not volunteers:
-        return None
+        from app.db.seed_volunteers import SEED_VOLUNTEERS
+        logger.info("Volunteer collection empty — using in-memory seed pool (no Firestore cost)")
+        volunteers = SEED_VOLUNTEERS
 
     def score(v):
         dist = _haversine(card.geo_lat, card.geo_lng, v.current_lat, v.current_lng)

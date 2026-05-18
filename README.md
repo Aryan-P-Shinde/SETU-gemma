@@ -1,197 +1,105 @@
-# SETU — Disaster Relief Coordination System
+# SETU — AI-Powered Disaster Relief Coordination
 
 > **"Setu" (सेतु) means "bridge" in Sanskrit — a bridge between people in crisis and the volunteers who reach them.**
 
-SETU is an AI-powered volunteer coordination platform that converts unstructured, multi-modal community distress signals — voice messages, photos, handwritten forms, WhatsApp texts — into structured, prioritized, actionable NeedCards, and matches them to the right volunteers with zero friction on either end.
+SETU converts unstructured, multi-modal distress signals — voice messages, photos, handwritten forms, WhatsApp texts — into structured, prioritized, actionable **NeedCards**, and matches them to the right volunteers in real time.
+
+Built for the **Gemma 4 Hackathon**. Powered by **Gemma 3 4B running locally via Ollama** — no API key required to run the full stack.
 
 ---
 
 ## Table of Contents
 
-1. [The Problem](#the-problem)
-2. [What SETU Does](#what-setu-does)
-3. [Architecture Overview](#architecture-overview)
-4. [Core Pipeline — How a Report Becomes a Dispatch](#core-pipeline)
-5. [Key Features](#key-features)
-6. [Tech Stack](#tech-stack)
-7. [Project Structure](#project-structure)
-8. [Getting Started](#getting-started)
-9. [Environment Variables](#environment-variables)
-10. [API Reference](#api-reference)
-11. [Testing](#testing)
-12. [Deployment](#deployment)
-13. [Phase 1 vs. Planned Phases](#phase-1-vs-planned-phases)
-14. [Evaluation Prompts & Design Decisions](#evaluation-prompts--design-decisions)
-
----
-
-## The Problem
-
-Local NGOs and social groups collect enormous amounts of data about community needs — through paper surveys, phone calls, WhatsApp messages, field visits. But this data is:
-•	Scattered across multiple places — WhatsApp groups, paper files, spreadsheets, verbal notes
-•	Unstructured — messy, inconsistent, not comparable across reports
-•	Inaccessible in real-time — no one knows what the biggest problem is right now
-•	Hard to act on — even when someone sees a need, connecting a volunteer to it is manual and slow
-
-SETU solves all four of these simultaneously. It is not just a database. It is not just a volunteer app. It is the intelligence layer that sits between raw human observation and coordinated action.
-
+1. [What SETU Does](#what-setu-does)
+2. [Architecture](#architecture)
+3. [Tech Stack](#tech-stack)
+4. [Project Structure](#project-structure)
+5. [Quick Start — Local Setup](#quick-start--local-setup)
+   - [Prerequisites](#prerequisites)
+   - [1. Ollama + Gemma](#1-ollama--gemma)
+   - [2. Firebase Setup](#2-firebase-setup)
+   - [3. Backend](#3-backend)
+   - [4. Frontend](#4-frontend)
+6. [Environment Variables](#environment-variables)
+7. [Demo Walkthrough](#demo-walkthrough)
+8. [Running Tests](#running-tests)
+9. [Optional: Cloud Deployment](#optional-cloud-deployment)
+10. [How Gemma 4 Is Used](#how-gemma-4-is-used)
 
 ---
 
 ## What SETU Does
 
-| Input | What happens | Output |
+During a disaster, local NGOs are flooded with unstructured reports — a voice note from a field worker, a photo of a flooded road, a WhatsApp message from a concerned resident. SETU ingests all of it and turns it into coordinated action.
+
+| Input | What SETU does | Output |
 |---|---|---|
-| Field worker types a report | Gemini extracts structured fields, geocodes location, scores urgency | NeedCard in Firestore |
-| Same situation reported twice | Hash + semantic dedup detects overlap, merges report counts | Single NeedCard (report_count × 2) |
-| Coordinator clicks "Dispatch + Brief" | Volunteer match by haversine distance + skill overlap, Gemini writes a WhatsApp-length brief | DispatchRecord + brief in volunteer's language |
-| Time passes | Exponential urgency decay runs hourly | Stale cards auto-archived, urgent ones surface |
+| Field worker types a report | Gemma extracts structured fields, geocodes location, scores urgency | NeedCard created in Firestore |
+| Same situation reported twice | Hash + semantic dedup detects overlap, merges report counts | Single NeedCard (`report_count` incremented) |
+| Voice message uploaded | Whisper transcribes locally → same extraction pipeline | NeedCard from speech |
+| Photo uploaded | Gemma vision reads the image → extracts need information | NeedCard from image |
+| WhatsApp message received | Twilio webhook → text/image/audio all handled | NeedCard via WhatsApp |
+| Coordinator clicks Dispatch | Haversine distance + skill matching finds best volunteer, Gemma writes a WhatsApp-length brief | DispatchRecord + briefing |
+| Post-crisis | Gemma writes a structured debrief from the NeedCard history | Debrief report |
+| Before a crisis | Gemma reads Google News RSS for the region, predicts likely needs | Predictive NeedCards |
 
 ---
 
-## Architecture Overview
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                        INTAKE CHANNELS                       │
-│   Text Form │ Voice (Whisper) │ Image (Gemini OCR) │ WhatsApp│
+│                      INTAKE CHANNELS                         │
+│   Text Form │ Voice (Whisper) │ Image (Gemma Vision) │ WA   │
 └──────────────────────┬──────────────────────────────────────┘
                        │  IntakePayload (normalised)
                        ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                      INTAKE SERVICE                          │
-│  1. Gemini extraction (text → structured fields)             │
+│                     INTAKE SERVICE                           │
+│  1. Gemma 4 extraction  (text → structured fields)           │
 │  2. Nominatim geocoding (location_text → lat/lng)            │
 │  3. Layer 1 dedup: SHA-256 hash match                        │
-│  4. Layer 2 dedup: Gemini embedding + cosine similarity      │
+│  4. Layer 2 dedup: nomic-embed-text + cosine similarity      │
 │  5. NeedCard assembly + Firestore write                      │
 └──────────────────────┬──────────────────────────────────────┘
                        │  NeedCard (Firestore)
                        ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                      DISPATCH ENGINE                         │
+│                    DISPATCH ENGINE                           │
 │  Haversine distance scoring + skill overlap scoring          │
 │  → Best volunteer selected → DispatchRecord created          │
 └──────────────────────┬──────────────────────────────────────┘
                        │  DispatchRecord (Firestore)
                        ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                    BRIEF GENERATOR                           │
-│  Gemini 1.5 Pro + version-controlled prompt                  │
-│  → 60–140 word mission brief in volunteer's language         │
-└──────────────────────┬──────────────────────────────────────┘
-                       │  Delivery
-                       ▼
-              FCM push (Phase 1) → WhatsApp/SMS (Phase 2)
+│                   BRIEF GENERATOR                            │
+│  Gemma 4 writes a WhatsApp-length volunteer brief            │
+│  with location, need summary, and urgency context            │
+└─────────────────────────────────────────────────────────────┘
 ```
 
-All intake channels are **thin adapters**. They accept channel-specific input (audio, image bytes, raw text), convert it to a plain text string, wrap it in an `IntakePayload`, and call `process_intake()`. Adding a new channel requires writing one adapter file — zero changes to the core pipeline.
-
----
-
-## Core Pipeline
-
-### Step 1 — Field Extraction via Gemini
-
-Raw text (however messy, multilingual, or partial) is sent to Gemini with a version-controlled extraction prompt (`prompts/extraction_v1.txt`). The model returns a validated JSON object containing:
-
-- `need_type` — classified into: `medical`, `food`, `shelter`, `water`, `rescue`, `logistics`, `other`
-- `description_clean` — normalised description preserving all factual details
-- `urgency_score` — float 0.0–10.0, with explicit chain-of-thought reasoning stored for NGO audit
-- `affected_count` — number of people affected
-- `skills_needed` — from a fixed canonical skill list (e.g. `search_rescue`, `medical_paramedic`)
-- `location_text` — raw location as mentioned, not geocoded yet
-
-On parse failure, the service retries once. On two consecutive failures, the raw input is stored with `extraction_failed=True` and flagged for human review.
-
-### Step 2 — Geocoding via Nominatim
-
-`location_text` is sent to Nominatim (OpenStreetMap) for lat/lng resolution. The service returns a confidence score:
-
-- `0.9` — street/landmark level match
-- `0.7` — neighbourhood/area level
-- `0.4` — city/district level
-- `0.0` — failed
-
-No API key is required. Nominatim has strong coverage of Indian cities, districts, and landmarks.
-
-### Step 3 — Deduplication (Two Layers)
-
-**Layer 1 — Exact hash:** A SHA-256 hash of the normalised description is checked against all existing open NeedCards of the same type. Exact match → merge.
-
-**Layer 2 — Semantic dedup:** If geo confidence ≥ 0.3 and no exact match, the description is embedded using Gemini `text-embedding-004`. Nearby open cards of the same type are fetched from Firestore, their stored embeddings are retrieved, and cosine similarity is computed. If similarity ≥ 0.88 → merge.
-
-On merge, the existing card's `report_count` increments and its urgency is escalated if the new report scores higher. The signal gets stronger, not noisier.
-
-### Step 4 — NeedCard Assembly
-
-A `NeedCard` Pydantic model is assembled with all extracted, geocoded, and computed fields and written to Firestore collection `need_cards`. An embedding is stored asynchronously (non-blocking) for future dedup lookups.
-
-### Step 5 — Dispatch Matching
-
-`POST /dispatch/quick` accepts a `needcard_id`. The engine:
-1. Fetches all available volunteers from Firestore
-2. For each volunteer, computes: haversine distance to the NeedCard location + skill overlap count
-3. Selects the volunteer with the best combined score
-4. Creates a `DispatchRecord` in Firestore with status `pending`
-
-### Step 6 — Brief Generation
-
-`POST /brief/{dispatch_id}` pulls the NeedCard context, the matched volunteer's skills and language preference, and calls Gemini 1.5 Pro with a version-controlled brief prompt (`prompts/brief_v1.txt`). The result is a 60–140 word, WhatsApp-sendable mission brief written in the volunteer's language (English, Hindi, Bengali, Marathi, Telugu, Tamil, or Odia).
-
-The brief is stored in `DispatchRecord.brief_text` in draft state until the NGO coordinator approves and triggers delivery.
-
-### Step 7 — Urgency Decay
-
-Urgency scores decay over time using exponential decay: `U(t) = U₀ · e^(−0.05t)`, giving a half-life of ~14 hours for a base-10 card. In production this runs hourly via Cloud Scheduler. During demos, `POST /admin/run-decay` triggers it manually. Cards that decay below threshold are auto-marked `stale`.
-
----
-
-## Key Features
-
-### Multi-Channel Intake
-
-Every intake channel normalises its input to a plain text string before calling the core pipeline. This is not a design aspiration — it is enforced by the `IntakePayload` contract in `intake_service.py`.
-
-| Channel | Input | Conversion |
-|---|---|---|
-| Text | Typed report | Passthrough |
-| Voice | Audio file | OpenAI Whisper (local or API) |
-| Image | Photo of handwritten form / signboard | Gemini Vision OCR |
-| WhatsApp | Webhook payload | Adapter stub (Phase 2) |
-
-### Two-Layer Semantic Deduplication
-
-Most disaster coordination systems have no dedup at all. SETU's two-layer approach handles both exact reposts and paraphrased duplicates across different reporters. The 0.88 cosine similarity threshold was calibrated against the extraction eval set in `tests/eval/`.
-
-### Urgency Scoring with Audit Trail
-
-Every urgency score comes with `urgency_reasoning` — the model's step-by-step chain of thought preserved verbatim in Firestore. This allows NGO staff to audit, challenge, or override any score and is a requirement for responsible deployment in humanitarian contexts.
-
-### Language-Aware Brief Generation
-
-Volunteer mission briefs are generated in the volunteer's registered language preference. The brief prompt enforces strict factual grounding — the model is explicitly instructed not to invent details, mark any uncertainty with `[?]`, and omit fields that are null rather than writing placeholders.
-
-### Live / Seed Data Toggle
-
-The frontend dashboard shows a `LIVE` (green) or `SEED` (amber) badge. When the backend is reachable, the dashboard reads from Firestore in real time — submit a report and the NeedCard appears within seconds. When the backend is unreachable, it falls back to seed data so the UI remains demonstrable.
+**LLM backend is a single env-var toggle:**
+- `LLM_BACKEND=ollama` → Gemma 3 4B locally via Ollama (default, no API key)
+- `LLM_BACKEND=gemini` → Gemini Flash via API (fallback)
 
 ---
 
 ## Tech Stack
 
-| Layer | Technology | Reason |
-|---|---|---|
-| Backend framework | FastAPI (Python 3.11+) | Async-native, auto-generates OpenAPI docs |
-| Database | Google Cloud Firestore | Real-time listeners, no schema migrations |
-| AI — extraction & brief | Gemini 1.5 Pro | Google DPA compliance; strong multilingual |
-| AI — embeddings | Gemini `text-embedding-004` | 768-dim; fast cosine similarity |
-| AI — voice transcription | OpenAI Whisper (local) | Free, offline-capable, good Hindi/Bengali |
-| Geocoding | Nominatim (OpenStreetMap) | Free, no key, strong Indian coverage |
-| Frontend | React 18 + TypeScript + Vite | Fast iteration; strict types |
-| Auth | Firebase Auth | Integrates with Firestore security rules |
-| Container | Docker → Cloud Run | Scale-to-zero cost model |
-| CI | GitHub Actions | Lint + test on every PR |
+| Layer | Technology |
+|---|---|
+| LLM | Gemma 3 4B via Ollama (local, offline) |
+| Embeddings | nomic-embed-text via Ollama |
+| Speech-to-text | faster-whisper (local, CPU) |
+| Backend | FastAPI + Python 3.11 |
+| Database | Firebase Firestore |
+| Storage | Google Cloud Storage |
+| Auth | Firebase Auth |
+| Frontend | React + TypeScript + Vite |
+| Geocoding | Nominatim / OpenStreetMap (free, no key) |
+| WhatsApp | Twilio webhook |
+| CI | GitHub Actions |
+| Deploy | Google Cloud Run + Firebase Hosting |
 
 ---
 
@@ -201,357 +109,288 @@ The frontend dashboard shows a `LIVE` (green) or `SEED` (amber) badge. When the 
 setu/
 ├── backend/
 │   ├── app/
-│   │   ├── core/
-│   │   │   └── config.py           # Pydantic settings (env vars)
-│   │   ├── db/
-│   │   │   ├── firestore_client.py # Singleton Firestore client
-│   │   │   ├── needcard_repo.py    # NeedCard CRUD + geo queries
-│   │   │   ├── volunteer_repo.py   # Volunteer CRUD
-│   │   │   └── dispatch_repo.py    # DispatchRecord CRUD
-│   │   ├── models/
-│   │   │   ├── needcard.py         # NeedCard Pydantic model (schema v1.0)
-│   │   │   ├── volunteer.py        # Volunteer model
-│   │   │   └── dispatch.py         # DispatchRecord model
-│   │   ├── prompts/
-│   │   │   ├── extraction_v1.txt   # Gemini extraction prompt (version-controlled)
-│   │   │   └── brief_v1.txt        # Gemini brief prompt (version-controlled)
-│   │   ├── routers/
-│   │   │   ├── health.py           # GET /health
-│   │   │   ├── needcards.py        # NeedCard read endpoints
-│   │   │   ├── dispatch.py         # Dispatch + decay endpoints
-│   │   │   ├── brief.py            # Brief generation + delivery
-│   │   │   └── channels/
-│   │   │       ├── text_channel.py     # POST /intake/text
-│   │   │       ├── voice_channel.py    # POST /intake/voice
-│   │   │       ├── image_channel.py    # POST /intake/image
-│   │   │       └── whatsapp_channel.py # POST /intake/whatsapp (Phase 2 stub)
-│   │   └── services/
-│   │       ├── intake_service.py       # Core pipeline (channel-agnostic)
-│   │       ├── extraction_service.py   # Gemini field extraction
-│   │       ├── brief_service.py        # Gemini brief generation
-│   │       ├── delivery_service.py     # FCM / WhatsApp delivery
-│   │       ├── geo_service.py          # Nominatim geocoding
-│   │       ├── gemini_ocr_service.py   # Gemini Vision OCR
-│   │       └── whisper_service.py      # Whisper transcription
-│   ├── tests/
-│   │   ├── eval/                       # LLM eval sets (extraction + brief)
-│   │   ├── integration/                # Live Whisper tests
-│   │   └── test_*.py                   # Unit + integration tests
-│   ├── scripts/
-│   │   └── seed.py                     # Firestore seeding script
+│   │   ├── core/           # config.py — all settings via env vars
+│   │   ├── db/             # Firestore repos (needcard, volunteer, dispatch)
+│   │   ├── models/         # Pydantic models
+│   │   ├── prompts/        # Version-controlled LLM prompt files
+│   │   ├── routers/        # FastAPI route handlers
+│   │   │   └── channels/   # text, voice, image, whatsapp intake adapters
+│   │   └── services/       # Core logic (intake, dispatch, brief, debrief,
+│   │                       #   predictive, llm_client, whisper, ocr, geo)
+│   ├── tests/              # pytest unit + integration tests + eval sets
+│   ├── scripts/            # seed.py — populate Firestore with demo data
 │   ├── Dockerfile
 │   └── pyproject.toml
 ├── frontend/
-│   └── src/
-│       ├── pages/
-│       │   ├── DashboardPage.tsx    # NGO coordinator dashboard
-│       │   ├── VolunteerApp.tsx     # Volunteer-facing mobile UI
-│       │   ├── LandingPage.tsx      # Public landing page
-│       │   └── LoginPage.tsx        # Firebase auth
-│       ├── components/
-│       │   └── NeedCardComponent.tsx
-│       └── lib/
-│           ├── api.ts               # Typed Axios API client
-│           ├── firebase.ts          # Firebase SDK init
-│           └── seedData.ts          # Fallback seed data
+│   ├── src/
+│   │   ├── components/     # DebriefPanel, IntakePanel, NeedCardDetail, ...
+│   │   ├── pages/          # LandingPage, CommandCentre, VolunteerPortal, ...
+│   │   ├── sections/       # HomeSection, MapSection, NeedCardsSection, ...
+│   │   ├── hooks/          # useIntake, useNeedCards, useDispatch, ...
+│   │   └── lib/            # api.ts, firebase.ts, auth.tsx
+│   ├── .env.example
+│   └── vite.config.ts
 ├── infra/
-│   ├── cloudrun/service.yaml        # Cloud Run service definition
-│   └── firebase/firestore.indexes.json
-├── firestore.rules                  # Firestore security rules
-├── Makefile                         # Dev, test, deploy commands
-└── DEMO_NARRATIVE.md               # Presenter guide + judge Q&A prep
+│   ├── cloudrun/           # service.yaml for Cloud Run deploy
+│   └── firebase/           # firestore.indexes.json
+├── firestore.rules
+├── firebase.json
+├── .github/workflows/ci.yml
+└── Makefile
 ```
 
 ---
 
-## Getting Started
+## Quick Start — Local Setup
 
 ### Prerequisites
 
-- Python 3.11+
-- Node.js 20+
-- A Google Cloud project with Firestore enabled
-- A Gemini API key (Google AI Studio)
-- `ffmpeg` installed (required for local Whisper)
+| Tool | Version | Install |
+|---|---|---|
+| Python | 3.11+ | [python.org](https://www.python.org/downloads/) |
+| Node.js | 20+ | [nodejs.org](https://nodejs.org/) |
+| Ollama | latest | [ollama.com](https://ollama.com) |
+| Firebase CLI | latest | `npm install -g firebase-tools` |
+| ffmpeg | any | `brew install ffmpeg` / `apt install ffmpeg` |
 
-### Backend
+---
+
+### 1. Ollama + Gemma
+
+Install Ollama from [ollama.com](https://ollama.com), then pull the two models SETU needs:
 
 ```bash
-# 1. Clone and enter the repo
-git clone https://github.com/your-org/setu.git && cd setu
+ollama pull gemma3:4b          # the main LLM — ~2.5 GB
+ollama pull nomic-embed-text   # embeddings for semantic dedup — ~270 MB
+```
 
-# 2. Install backend dependencies
-make install
-# equivalent to: pip install -e ".[dev]" in backend/
+Verify Ollama is running:
 
-# 3. Configure environment variables
+```bash
+ollama list
+# should show both models
+```
+
+Ollama runs as a background service on `http://localhost:11434` by default. Leave it running while using SETU.
+
+> **Hardware note:** Gemma 3 4B runs comfortably on 8 GB RAM (CPU only). Inference takes 3–10 seconds per call depending on your machine. If you have a GPU, Ollama will use it automatically and it'll be much faster.
+
+---
+
+### 2. Firebase Setup
+
+SETU uses Firebase for auth and Firestore as its database. You need a free Firebase project.
+
+**2a. Create a project**
+
+1. Go to [console.firebase.google.com](https://console.firebase.google.com)
+2. Click **Add project** → give it a name → create
+3. Enable **Firestore Database** (start in test mode for local dev)
+4. Enable **Authentication** → Sign-in method → **Email/Password**
+5. Enable **Storage** (needed for image/audio uploads)
+
+**2b. Get the service account key (backend)**
+
+1. Firebase Console → Project Settings → **Service accounts**
+2. Click **Generate new private key** → download the JSON file
+3. Save it somewhere safe **outside** the repo (e.g. `~/setu-serviceaccount.json`)
+4. Set `GOOGLE_APPLICATION_CREDENTIALS` in `backend/.env` to that path
+
+**2c. Get the web app config (frontend)**
+
+1. Firebase Console → Project Settings → **Your apps** → click **Add app** → Web
+2. Register it (no need for Firebase Hosting here)
+3. Copy the `firebaseConfig` object — you'll need those values for `frontend/.env`
+
+**2d. Deploy Firestore indexes**
+
+```bash
+firebase login
+firebase use --add   # select your project
+firebase deploy --only firestore:indexes
+```
+
+---
+
+### 3. Backend
+
+```bash
+# Clone and enter the repo
+cd setu
+
+# Create and activate a virtual environment
+python3 -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+
+# Install dependencies
+pip install -e "backend/.[dev]"
+
+# Also install ffmpeg Python bindings (required for Whisper)
+# ffmpeg system package must already be installed (see Prerequisites)
+
+# Set up environment variables
 cp backend/.env.example backend/.env
-# Fill in GEMINI_API_KEY, FIREBASE_PROJECT_ID, GOOGLE_APPLICATION_CREDENTIALS
+# Edit backend/.env — fill in at minimum:
+#   GOOGLE_APPLICATION_CREDENTIALS, FIREBASE_PROJECT_ID, GCS_BUCKET_NAME
+# Everything else has sensible defaults for local dev
 
-# 4. Start the development server
+# (Optional) Seed Firestore with demo volunteers and NeedCards
+python backend/scripts/seed.py
+
+# Start the backend
 make dev
-# Server runs at http://localhost:8000
-# API docs at http://localhost:8000/docs (only when DEBUG=true)
+# or directly:
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 --app-dir backend
 ```
 
-### Frontend
+The API is now running at `http://localhost:8000`.
+
+API docs are available at `http://localhost:8000/docs` when `DEBUG=true` in `.env`.
+
+---
+
+### 4. Frontend
 
 ```bash
-# 5. Install frontend dependencies
-make frontend-install
+# In a new terminal, from the repo root
+cd frontend
 
-# 6. Configure frontend env
-cp frontend/.env.example frontend/.env
-# Set VITE_API_BASE_URL=http://localhost:8000/api/v1
-# Set VITE_FIREBASE_* values from your Firebase project settings
+# Install dependencies
+npm install
 
-# 7. Start the dev server
-make frontend-dev
-# Runs at http://localhost:5173
+# Set up environment variables
+cp .env.example .env
+# Edit frontend/.env — fill in the VITE_FIREBASE_* values from step 2c
+# Set VITE_SKIP_AUTH=true to bypass Firebase login during local dev/review
+
+# Start the dev server
+npm run dev
 ```
 
-### Seed Firestore (optional)
-
-```bash
-# Populate Firestore with realistic sample NeedCards and volunteers
-cd backend && python scripts/seed.py
-```
+The frontend is now running at `http://localhost:5174`.
 
 ---
 
 ## Environment Variables
 
-### Backend (`backend/.env`)
+### Backend — `backend/.env`
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `GOOGLE_APPLICATION_CREDENTIALS` | ✅ | — | Path to Firebase service account JSON |
+| `FIREBASE_PROJECT_ID` | ✅ | — | Your Firebase project ID |
+| `GCS_BUCKET_NAME` | ✅ | — | Firebase Storage bucket (usually `project-id.appspot.com`) |
+| `LLM_BACKEND` | — | `ollama` | `ollama` (local Gemma) or `gemini` (API) |
+| `OLLAMA_BASE_URL` | — | `http://localhost:11434` | Ollama server URL |
+| `OLLAMA_MODEL` | — | `gemma3:4b` | Ollama model name |
+| `OLLAMA_EMBED_MODEL` | — | `nomic-embed-text` | Embedding model |
+| `GEMINI_API_KEY` | only if `LLM_BACKEND=gemini` | — | Google AI Studio API key |
+| `WHISPER_MODE` | — | `local` | `local` (CPU) or `api` (OpenAI) |
+| `WHISPER_MODEL` | — | `base` | `base` / `small` / `medium` / `large-v3` |
+| `OPENAI_API_KEY` | only if `WHISPER_MODE=api` | — | OpenAI API key |
+| `SECRET_KEY` | — | `change-me-in-production` | JWT signing secret |
+| `TWILIO_ACCOUNT_SID` | only for WhatsApp channel | — | Twilio SID |
+| `TWILIO_AUTH_TOKEN` | only for WhatsApp channel | — | Twilio auth token |
+| `TWILIO_WHATSAPP_FROM` | only for WhatsApp channel | — | e.g. `whatsapp:+14155238886` |
+| `DEBUG` | — | `false` | Enables `/docs` Swagger UI |
+
+Copy `backend/.env.example` → `backend/.env` and fill in the three required values. Everything else works out of the box for local dev.
+
+### Frontend — `frontend/.env`
 
 | Variable | Required | Description |
 |---|---|---|
-| `GOOGLE_APPLICATION_CREDENTIALS` | Yes | Path to GCP service account JSON |
-| `FIREBASE_PROJECT_ID` | Yes | Your Firebase project ID |
-| `GEMINI_API_KEY` | Yes | Google AI Studio API key |
-| `GCS_BUCKET_NAME` | Yes | Cloud Storage bucket for uploaded images |
-| `OPENAI_API_KEY` | No | Required only if `WHISPER_MODE=api` |
-| `WHISPER_MODE` | No | `local` (default) or `api` |
-| `WHISPER_MODEL` | No | `base` (default), `small`, `medium` |
-| `SECRET_KEY` | Yes | JWT signing key — change in production |
-| `DEBUG` | No | `true` enables `/docs` endpoint |
-| `GROQ_API_KEY` | No | Demo fallback LLM — not for production |
+| `VITE_API_BASE_URL` | — | Backend URL. Default: `http://localhost:8000/api/v1` |
+| `VITE_FIREBASE_API_KEY` | ✅ | From Firebase Console → Project Settings → Web app |
+| `VITE_FIREBASE_AUTH_DOMAIN` | ✅ | e.g. `your-project.firebaseapp.com` |
+| `VITE_FIREBASE_PROJECT_ID` | ✅ | Your Firebase project ID |
+| `VITE_FIREBASE_STORAGE_BUCKET` | ✅ | e.g. `your-project.appspot.com` |
+| `VITE_FIREBASE_MESSAGING_SENDER_ID` | ✅ | From Firebase web app config |
+| `VITE_FIREBASE_APP_ID` | ✅ | From Firebase web app config |
+| `VITE_GOOGLE_MAPS_KEY` | optional | Google Maps JS API key. Map tab shows a placeholder if omitted. |
+| `VITE_SKIP_AUTH` | — | Set `true` to bypass Firebase login (dev/review mode) |
 
-### Frontend (`frontend/.env`)
+Copy `frontend/.env.example` → `frontend/.env` and fill in the `VITE_FIREBASE_*` values.
 
-| Variable | Required | Description |
-|---|---|---|
-| `VITE_API_BASE_URL` | Yes | Backend URL (e.g. `https://setu-api-xxx.run.app/api/v1`) |
-| `VITE_FIREBASE_API_KEY` | Yes | Firebase project API key |
-| `VITE_FIREBASE_AUTH_DOMAIN` | Yes | Firebase auth domain |
-| `VITE_FIREBASE_PROJECT_ID` | Yes | Firebase project ID |
-| `VITE_FIREBASE_STORAGE_BUCKET` | Yes | Firebase storage bucket |
-| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Yes | FCM sender ID |
-| `VITE_FIREBASE_APP_ID` | Yes | Firebase app ID |
+> **Reviewer tip:** Set `VITE_SKIP_AUTH=true` in `frontend/.env` to skip Firebase auth entirely. The app will show one-click login buttons for each role (NGO Admin, Volunteer, Super Admin) so you can explore every view without creating accounts.
 
 ---
 
-## API Reference
+## Demo Walkthrough
 
-All routes are prefixed `/api/v1`. Full interactive docs available at `/docs` when `DEBUG=true`.
+Once both servers are running:
 
-### Intake
-
-| Method | Route | Description |
-|---|---|---|
-| `POST` | `/intake/text` | Submit a text report |
-| `POST` | `/intake/voice` | Submit an audio file (WAV/MP3) — transcribed via Whisper |
-| `POST` | `/intake/image` | Submit an image of a handwritten form — OCR via Gemini Vision |
-| `POST` | `/intake/whatsapp` | WhatsApp webhook *(Phase 2 — stub returns 501)* |
-
-All intake endpoints return `IntakeResult`:
-```json
-{
-  "needcard_id": "uuid",
-  "is_duplicate": false,
-  "merged_into": null,
-  "extraction_failed": false,
-  "needs_review": false,
-  "urgency_score": 8.5,
-  "need_type": "rescue"
-}
-```
-
-### NeedCards
-
-| Method | Route | Description |
-|---|---|---|
-| `GET` | `/needcards` | List open NeedCards, sorted by urgency |
-| `GET` | `/needcards/{id}` | Get a single NeedCard |
-
-### Dispatch
-
-| Method | Route | Description |
-|---|---|---|
-| `POST` | `/dispatch/quick` | Create a dispatch — auto-selects best volunteer if `volunteer_id` omitted |
-| `GET` | `/dispatch/{dispatch_id}` | Get a dispatch record |
-| `POST` | `/dispatch/{dispatch_id}/accept` | Volunteer accepts the mission |
-| `POST` | `/dispatch/{dispatch_id}/en_route` | Volunteer marks themselves en route |
-| `POST` | `/dispatch/{dispatch_id}/complete` | Mission completed |
-| `POST` | `/dispatch/{dispatch_id}/cancel` | Cancel with reason |
-| `POST` | `/admin/run-decay` | Trigger urgency decay manually (replaces Cloud Scheduler during demos) |
-
-### Brief
-
-| Method | Route | Description |
-|---|---|---|
-| `POST` | `/brief/{dispatch_id}` | Generate a Gemini brief for a dispatch |
-| `POST` | `/brief/{dispatch_id}/send` | Deliver the brief via FCM *(Phase 2: also WhatsApp)* |
+1. Open `http://localhost:5174`
+2. If `VITE_SKIP_AUTH=true` — click **"Login as NGO Admin"** on the landing page
+3. You're in the **Command Centre** — the NGO dispatcher's view
+4. Click **New Intake** → type a disaster report in plain language (e.g. _"Flooding near Shivaji Chowk, Ward 7, Pune. 3 families stranded, need boats and food."_)
+5. SETU extracts structured fields, geocodes the location, and creates a NeedCard
+6. Submit the same report again — SETU detects it as a duplicate and merges it
+7. Click **Dispatch** on any NeedCard to match a volunteer and generate a brief
+8. Switch to the **Volunteer view** (`/volunteer`) to see assigned tasks
+9. Click **Predictive Scan** to run the news-driven pre-crisis analysis
+10. Click **Debrief** on a resolved NeedCard to generate an after-action report
 
 ---
 
-## Testing
+## Running Tests
 
 ```bash
-# Run all backend tests
+# From repo root, with venv active
 make test
 
-# Run lint checks
-make lint
-
-# Auto-fix lint issues
-make lint-fix
+# or directly
+cd backend && pytest -v --tb=short
 ```
 
-### Test Coverage
+The test suite runs without Firestore or Ollama — all external dependencies are mocked. CI runs the same suite on every push via GitHub Actions.
 
-| Test file | What it covers |
-|---|---|
-| `test_extraction.py` | Gemini extraction — field accuracy, failure modes, retry logic |
-| `test_brief.py` | Brief generation — word count, language switching, null field handling |
-| `test_channels.py` | All four intake channel adapters |
-| `test_image_intake.py` | Gemini OCR pipeline |
-| `test_voice_intake.py` | Whisper transcription pipeline |
-| `test_models.py` | Pydantic model validation |
-| `tests/eval/` | LLM eval sets — extraction accuracy across 20 synthetic reports, brief quality scoring |
-| `tests/integration/` | Live Whisper transcription (requires audio file) |
-
-### LLM Evaluation
-
-`tests/eval/` contains structured eval sets for both the extraction and brief generation prompts. These are used to measure prompt quality before committing prompt changes. Run them with:
+To run the LLM eval sets (requires Ollama running):
 
 ```bash
-cd backend && python tests/eval/run_extraction_eval.py
-cd backend && python tests/eval/run_brief_eval.py
+python backend/tests/eval/run_extraction_eval.py
+python backend/tests/eval/run_brief_eval.py
 ```
 
 ---
 
-## Deployment
+## Optional: Cloud Deployment
 
-### Backend — Cloud Run
+### Backend → Google Cloud Run
 
 ```bash
-# Build and deploy to Cloud Run (asia-south1 region)
+# Authenticate
+gcloud auth login
+gcloud config set project YOUR_PROJECT_ID
+
+# Deploy (builds the Dockerfile, pushes to Cloud Run)
 make deploy-backend
-
-# Equivalent to:
-gcloud run deploy setu-api \
-  --source backend/ \
-  --region asia-south1 \
-  --allow-unauthenticated \
-  --set-env-vars GEMINI_API_KEY=$GEMINI_API_KEY,FIREBASE_PROJECT_ID=$FIREBASE_PROJECT_ID
 ```
 
-The Cloud Run service definition is in `infra/cloudrun/service.yaml`. Secrets are managed via Google Secret Manager and referenced in the service YAML. The service scales to zero when idle (cost-efficient for a prototype) and up to 10 instances under load.
+Set secrets via Cloud Run environment variables or Secret Manager (see `infra/cloudrun/service.yaml` for the full variable list).
 
-**Memory note:** With `WHISPER_MODE=local` and `whisper_model=base`, the container needs ~512 MB RAM. For `medium` or `large` Whisper models, increase to 4 GB in `service.yaml`.
+> **Note:** Cloud Run runs the Dockerfile which uses CPU-only PyTorch and Whisper `base`. For Gemma on Cloud Run you would point `LLM_BACKEND=gemini` and set `GEMINI_API_KEY`, since Ollama can't run inside Cloud Run without a GPU instance. The local demo uses `LLM_BACKEND=ollama`.
 
-### Frontend — Firebase Hosting
+### Frontend → Firebase Hosting
 
 ```bash
-make deploy-frontend
-# equivalent to: firebase deploy --only hosting
+cd frontend && npm run build
+firebase deploy --only hosting
 ```
 
-### CI/CD
-
-GitHub Actions runs on every PR to `main` or `dev`:
-- Backend: `ruff` lint + `pytest` test suite
-- Frontend: ESLint + Vite production build
-
 ---
 
-## Phase 1 vs. Planned Phases
+## How Gemma 4 Is Used
 
-SETU is a living system. Phase 1 is the intake-to-dispatch pipeline. The architecture is designed so each subsequent phase is additive — no existing code changes.
+Every AI call in SETU is routed through a single `llm_client.py` module. Swapping `LLM_BACKEND` in `.env` toggles the entire stack with no code changes.
 
-### Phase 1 — Complete ✅
+| Task | Prompt file | What Gemma does |
+|---|---|---|
+| Need extraction | `prompts/extraction_v1.txt` | Converts free-text/transcribed/OCR'd report into structured JSON (need type, location, urgency, affected count, tags) |
+| Volunteer brief | `prompts/brief_v1.txt` | Writes a WhatsApp-length dispatch brief for the assigned volunteer |
+| Post-crisis debrief | `prompts/debrief_v1.txt` | Generates a structured after-action report from the NeedCard history |
+| Predictive NeedCards | `prompts/predictive_v1.txt` | Reads Google News RSS headlines for the region and predicts likely needs before they're reported |
+| Semantic dedup | via `nomic-embed-text` | Embeds new reports and compares cosine similarity to existing NeedCards to catch duplicate reports that aren't byte-identical |
+| Image OCR | `vision_chat()` in `llm_client.py` | Gemma 3 4B's native vision capability reads handwritten forms and field photos |
 
-- Text intake → Gemini extraction → NeedCard → Firestore
-- Geocoding via Nominatim
-- Two-layer deduplication (hash + semantic)
-- Volunteer matching by distance + skill
-- Gemini brief generation (all 7 Indian languages)
-- Exponential urgency decay with manual trigger
-- NGO coordinator dashboard (live Firestore reads)
-- Volunteer app UI prototype
-- FCM delivery stub (schema and service built, token registration pending)
-- CI pipeline (lint + test)
-
-### Phase 2 — Planned: WhatsApp Delivery & FCM Push 📋
-
-The `delivery_service.py` is already architected as a strategy dispatcher. Adding WhatsApp delivery means:
-1. Implement `_send_whatsapp()` using Twilio or Meta Cloud API
-2. Add one `elif channel == DeliveryChannel.whatsapp` branch
-3. Activate the `/intake/whatsapp` stub by wiring it to the real Twilio webhook parser
-
-The volunteer app already has the FCM token storage schema in Firestore. Full push delivery requires registering the token on the volunteer's first app launch and passing it to `deliver_brief()`.
-
-### Phase 3 — Planned: Field Worker PWA 📋
-
-A progressive web app for field workers to submit reports from low-connectivity environments. Reports queue locally and sync when connectivity returns. The intake API already accepts all three input types — the PWA is a new channel adapter, not a new backend feature.
-
-### Phase 4 — Planned: Analytics Dashboard for NGOs 📋
-
-An aggregate view showing: reports by region, need type distribution, volunteer utilisation rates, average time-to-dispatch, and urgency decay curves. Data is already stored in Firestore with sufficient structure for these queries.
-
-### Phase 5 — Planned: Multi-Tenancy 📋
-
-Support multiple NGOs operating independently in the same region, with isolated Firestore namespaces, separate volunteer pools, and shared-need detection for cross-NGO coordination.
-
----
-
-## Evaluation Prompts & Design Decisions
-
-This section documents the reasoning behind key technical decisions for judges reviewing the architecture.
-
-### Why Gemini for extraction — not a rule-based parser?
-
-Disaster field reports are inherently unstructured. They come in mixed languages, include local place names, use colloquial urgency language, and omit fields inconsistently. A rule-based parser would require thousands of patterns and still fail on novel inputs. Gemini handles this reliably with a single, version-controlled prompt that can be improved without code changes.
-
-### Why two-layer dedup instead of one?
-
-Layer 1 (hash) is O(1) and catches the common case: the same person submitting twice, or a coordinator forwarding a report they already logged. Layer 2 (semantic embedding) catches the real problem: two different people reporting the same trapped family from different angles, in different words. Without Layer 2, the same situation generates multiple dispatches and multiple volunteers arrive at the same location, wasting scarce resources.
-
-### Why Nominatim instead of Google Maps Geocoding API?
-
-Cost and data sovereignty. Nominatim is free, runs on OpenStreetMap data, and has strong coverage of Indian sub-district level geography. For a system deployed by resource-constrained NGOs, zero geocoding cost is a meaningful design constraint. The confidence scoring (0.0–0.9) communicates to downstream systems exactly how much to trust the coordinates.
-
-### Why version-controlled prompts in `.txt` files?
-
-Prompts are the core logic of an LLM-powered system. Storing them in code constants makes them invisible to code review, impossible to diff meaningfully, and hard to test in isolation. Version-controlled prompt files make prompt changes first-class commits — reviewable, rollback-able, and testable against the eval sets.
-
-### Why exponential decay for urgency?
-
-An open help request that hasn't been fulfilled after 14 hours may have been resolved through other means, or the situation may have evolved. Exponential decay with λ=0.05 gives a half-life of ~14 hours — a rescue card scored 10 at intake scores 5 after 14 hours and is auto-staled after ~3 days. This prevents old, unresolved cards from permanently clogging the priority feed.
-
-### Why does the brief have a word count constraint?
-
-Volunteers in the field read briefs on mobile phones, often on slow connections, under stress. A brief that exceeds WhatsApp's comfortable reading length at a glance will not be read carefully. The 60–140 word constraint is enforced in the prompt and validated in `brief_service.py`. The prompt was calibrated against real volunteer feedback from AIDMI field reports.
-
----
-
-## Acknowledgements
-
-- AIDMI (All India Disaster Mitigation Institute) for published field data that grounded the problem statement
-- OpenStreetMap and the Nominatim project for free geocoding
-- The FastAPI, Pydantic, and Firebase teams for the foundational libraries
-
----
-
-*Built for the Google Solution Challenge · Phase 1 submission · April 2026*
+Prompts are plain `.txt` files in `backend/app/prompts/` — versioned, readable, and editable without touching code.

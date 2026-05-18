@@ -49,9 +49,13 @@ class Volunteer(BaseModel):
     current_dispatch_id: Optional[str] = None   # set when availability=busy
 
     # FCM push token — registered by volunteer app on first launch, refreshed on login
-    # Used by delivery_service to send mission brief push notification
-    # None = volunteer hasn't opened the app yet; brief still visible on next open
     fcm_token: Optional[str] = None
+ 
+    # Outbound delivery channel preference.
+    # "whatsapp"  — brief sent via Twilio WhatsApp (default for field workers)
+    # "sms"       — truncated SMS for non-smartphone volunteers
+    # "fcm"       — in-app push only (overridden by fcm_token presence anyway)
+    preferred_channel: str = "whatsapp"
 
     # Geohash fields — populated by service before Firestore write
     # Used by match engine for bounding-box geo queries

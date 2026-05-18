@@ -3,24 +3,28 @@
  * Rethemed to match LandingPage: dark nav, Fraunces headings, gold accents, warm paper.
  */
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import type {
   DispatchRecord,
   Volunteer,
   NeedCard,
-} from '../lib/api'
+} from '../../lib/api'
 import {
   acceptDispatch,
   completeDispatch,
   cancelDispatch,
-} from '../lib/api'
+  getDispatch,
+  getNeedCard,
+  getVolunteer,
+  getVolunteerHistory,
+} from '../../lib/api'
 import {
   SEED_DISPATCHES,
   SEED_VOLUNTEER,
   SEED_NEEDCARDS_BY_ID,
   SEED_HISTORY,
-} from '../lib/volunteerSeedData'
-import { logout } from '../lib/firebase'
+} from '../../lib/volunteerSeedData'
+import { logout } from '../../lib/firebase'
 
 type Tab = 'mission' | 'history'
 
@@ -585,13 +589,52 @@ function HistoryTab({
 
 // ── Root component ─────────────────────────────────────────────────────────────
 
-export function VolunteerApp({ onBack }: { onBack?: () => void }) {
+export function VolunteerPortal({ onBack }: { onBack?: () => void }) {
   const [tab, setTab] = useState<Tab>('mission')
   const [dispatch, setDispatch] = useState<DispatchRecord>(SEED_DISPATCHES[0])
-  const [card] = useState<NeedCard>(SEED_NEEDCARDS_BY_ID[dispatch.needcard_id])
-  const [volunteer] = useState<Volunteer>(SEED_VOLUNTEER)
-  const [history] = useState(SEED_HISTORY)
+  const [card, setCard] = useState<NeedCard>(SEED_NEEDCARDS_BY_ID[dispatch.needcard_id])
+  const [volunteer, setVolunteer] = useState<Volunteer>(SEED_VOLUNTEER)
+  const [history, setHistory] = useState(SEED_HISTORY)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [actionLoading, setActionLoading] = useState(false)
+
+  // Read ?vid=<volunteer_id>&did=<dispatch_id> from URL — set by NGO dispatch flow
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const vid = params.get('vid')
+    const did = params.get('did')
+    if (!vid && !did) return  // no params → keep seed data for demo
+
+    const load = async () => {
+      try {
+        // Load volunteer profile
+        if (vid) {
+          const [volRes, histRes] = await Promise.all([
+            getVolunteer(vid),
+            getVolunteerHistory(vid),
+          ])
+          setVolunteer(volRes.data)
+          if (histRes.data.length > 0) setHistory(histRes.data as any)
+        }
+
+        // Load active dispatch
+        if (did) {
+          const dispRes = await getDispatch(did)
+          const liveDispatch = dispRes.data
+          setDispatch(liveDispatch)
+
+          // Load the NeedCard for this dispatch
+          const cardRes = await getNeedCard(liveDispatch.needcard_id)
+          setCard(cardRes.data)
+        }
+      } catch (err: any) {
+        setLoadError('Could not load live data — showing seed data')
+        // state already has seed fallback, no further action needed
+      }
+    }
+
+    load()
+  }, [])
 
   const mutateStatus = (status: DispatchRecord['status'], extra?: Partial<DispatchRecord>) => {
     setDispatch(prev => ({ ...prev, status, ...extra }))
@@ -745,6 +788,19 @@ export function VolunteerApp({ onBack }: { onBack?: () => void }) {
         flexShrink: 0,
         background: '#edeae2',
       }}>
+        {/* Live data error fallback banner */}
+        {loadError && (
+          <div style={{
+            padding: '6px 14px',
+            background: 'rgba(212,168,71,0.12)',
+            borderBottom: '1px solid rgba(212,168,71,0.2)',
+            fontFamily: "'DM Mono', monospace", fontSize: 9,
+            color: 'rgba(212,168,71,0.8)', letterSpacing: '0.05em',
+            display: 'flex', alignItems: 'center', gap: 6,
+          }}>
+            <span style={{ opacity: 0.7 }}>⚠</span> {loadError}
+          </div>
+        )}
         {(['mission', 'history'] as Tab[]).map(t => (
           <button
             key={t}

@@ -16,7 +16,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 
 from app.services.intake_service import IntakePayload, IntakeResult, process_intake
-from app.services.gemini_ocr_service import extract_text_from_image
+from app.services.ocr_service import extract_text_from_image
 from app.services.extraction_service import SourceChannel
 
 logger = logging.getLogger(__name__)

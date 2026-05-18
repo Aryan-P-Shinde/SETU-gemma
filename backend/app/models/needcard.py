@@ -94,10 +94,16 @@ class NeedCard(BaseModel):
     # Source tracking
     source_channel: SourceChannel = SourceChannel.text
     prompt_version: str = "v1"
+ 
+    # Event clustering — groups NeedCards into a named disaster event.
+    # None = standalone card, not yet assigned to any event.
+    # Set by admin via PATCH /needcards/{id} or by the intake pipeline
+    # when submitting with an event context (future: auto-clustering job).
+    event_id: Optional[str] = None
 
-    # Vector search (populated async after intake, None until embedding job runs)
+    # Vector search
     embedding: Optional[list[float]] = None
-
+    
     # ── Validators ────────────────────────────────────────────────────────────
 
     @field_validator("urgency_score_base", "urgency_score_eff", mode="before")

@@ -7,21 +7,17 @@ The result is a NeedCard written to Firestore.
 
 Flow:
   IntakePayload
-      └── extract_need_fields()       [Gemini: text → structured fields]
-      └── geocode()                   [Google Maps: location_text → lat/lng]
+      └── extract_need_fields()       [Gemma 4 / Gemini: text → structured fields]
+      └── geocode()                   [Nominatim: location_text → lat/lng]
       └── NeedCard.from_extraction()  [assemble model]
-      └── dedup check                 [hash + semantic — Phase 1: hash only]
+      └── dedup check                 [hash + semantic]
       └── needcard_repo.create()      [write to Firestore]
       └── IntakeResult
 
-Channels are thin wrappers that:
-  1. Accept channel-specific input (audio file, image bytes, raw text)
-  2. Convert to plain text (Whisper / Gemini OCR / passthrough)
-  3. Build an IntakePayload
-  4. Call process_intake()
-  5. Return IntakeResult to their caller
-
-Adding WhatsApp in Phase 5B = write a new channel adapter, zero changes here.
+Gemma 4 edition change:
+  _get_embedding() now calls llm_client.embed() instead of Gemini Embeddings API.
+  With LLM_BACKEND=ollama this uses nomic-embed-text locally (no API key needed).
+  Everything else in this file is unchanged from the Solution Challenge version.
 """
 
 import hashlib
@@ -75,7 +71,7 @@ async def process_intake(payload: IntakePayload) -> IntakeResult:
         f"chars={len(payload.raw_text)} review={payload.needs_review}"
     )
 
-    # ── Step 1: Extract structured fields via Gemini ──────────────────────────
+    # ── Step 1: Extract structured fields via LLM ─────────────────────────────
     extraction = await extract_need_fields(
         raw_text=payload.raw_text,
         source_channel=payload.source_channel,
@@ -95,7 +91,6 @@ async def process_intake(payload: IntakePayload) -> IntakeResult:
     source_hash = _hash_text(extraction.description_clean)
 
     # ── Step 4: Dedup check (Layer 1 — exact hash, Layer 2 — semantic) ───────
-    # Layer 1: exact hash match
     existing_id = await _check_exact_duplicate(source_hash, extraction.need_type.value)
     if existing_id:
         logger.info(f"Exact duplicate detected → merging into {existing_id}")
@@ -150,7 +145,6 @@ async def process_intake(payload: IntakePayload) -> IntakeResult:
         asyncio.create_task(_store_embedding_async(card.id, extraction.description_clean))
     except Exception as e:
         logger.error(f"Firestore write failed: {e}")
-        # Still return the card ID — caller gets a result, ops team handles persistence
         logger.warning(f"NeedCard {card.id} not persisted — returning in-memory result")
 
     return IntakeResult(
@@ -180,16 +174,18 @@ async def _check_semantic_duplicate(
     """
     Layer 2 dedup: embed the incoming description and compare against nearby open cards.
     Returns existing card ID if cosine similarity > threshold, else None.
+
+    Embedding backend: nomic-embed-text via Ollama (LLM_BACKEND=ollama)
+                    or gemini-embedding-001  (LLM_BACKEND=gemini)
+    — routed transparently by llm_client.embed().
     """
     try:
         from app.db import needcard_repo
 
-        # Get embedding for incoming description
         embedding = await _get_embedding(description)
         if not embedding:
             return None
 
-        # Find geo-nearby open cards of same type
         candidates = await needcard_repo.find_open_in_geo_region(
             need_type=need_type,
             lat=geo_lat,
@@ -211,8 +207,6 @@ async def _check_semantic_duplicate(
             logger.info(f"Semantic dedup match: similarity={best_sim:.3f} → {best_id}")
             return best_id
 
-        # Store embedding on the new card (will be on the NeedCard once created)
-        # We schedule this via a background fire-and-forget in Step 5
         logger.debug(f"No semantic duplicate found (best_sim={best_sim:.3f})")
         return None
 
@@ -222,30 +216,12 @@ async def _check_semantic_duplicate(
 
 
 async def _get_embedding(text: str) -> Optional[list[float]]:
-    """Call Gemini embedding API (text-embedding-004)."""
-    try:
-        from app.core.config import settings
-        import httpx
-        api_key = settings.GEMINI_API_KEY
-        if not api_key:
-            return None
-
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"gemini-embedding-001:embedContent?key={api_key}"
-        )
-        payload = {
-            "model": "models/gemini-embedding-001",
-            "content": {"parts": [{"text": text[:2000]}]},
-            "taskType": "SEMANTIC_SIMILARITY",
-        }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json=payload)
-            resp.raise_for_status()
-        return resp.json()["embedding"]["values"]
-    except Exception as e:
-        logger.warning(f"Embedding API call failed: {e}")
-        return None
+    """
+    Get embedding vector for semantic dedup.
+    Routed through llm_client — works with Ollama (nomic-embed-text) or Gemini.
+    """
+    from app.services.llm_client import embed
+    return await embed(text)
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -261,7 +237,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
 
 
 async def _store_embedding_async(card_id: str, description: str) -> None:
-    """Store embedding vector on the NeedCard after creation (non-blocking path)."""
+    """Store embedding vector on the NeedCard after creation (non-blocking)."""
     try:
         from app.db import needcard_repo
         embedding = await _get_embedding(description)

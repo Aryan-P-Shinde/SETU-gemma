@@ -5,13 +5,17 @@ POST   /brief/{dispatch_id}          — generate brief, store in dispatch_log
 GET    /brief/{dispatch_id}          — fetch brief + map link
 PATCH  /brief/{dispatch_id}          — NGO edit (stores diff for fine-tuning)
 POST   /brief/{dispatch_id}/approve  — NGO approves (draft → approved)
-POST   /brief/{dispatch_id}/send     — send approved brief to volunteer via FCM
+POST   /brief/{dispatch_id}/send     — send approved brief to volunteer (FCM → WhatsApp → SMS)
 
 State machine:
   [not generated] → draft → approved → sent
                        ↑ edit always resets to draft
 
-PRD response shape: {brief_text, map_link, created_at}  (plus extras for frontend)
+Delivery priority (Step 5B fix):
+  1. FCM push         (if volunteer.fcm_token set)
+  2. WhatsApp         (if volunteer.phone set and preferred_channel != sms)
+  3. SMS              (if volunteer.phone set and preferred_channel == sms)
+  4. Log warning only (no channel available — brief still visible on next app open)
 """
 
 import logging
@@ -146,10 +150,12 @@ async def approve_brief(dispatch_id: str):
 @router.post(
     "/{dispatch_id}/send",
     response_model=BriefSentResponse,
-    summary="Send approved brief to volunteer (FCM push)",
+    summary="Send approved brief to volunteer (FCM → WhatsApp → SMS)",
     description=(
-        "Delivers via Firebase Cloud Messaging. Brief must be approved. "
-        "Marks status=sent regardless of push result — volunteer sees it on next app open."
+        "Tries FCM push first (fastest, in-app). "
+        "Falls back to WhatsApp if no FCM token. "
+        "Falls back to SMS if volunteer.preferred_channel == 'sms'. "
+        "Always marks status=sent — brief visible in-app on next open regardless."
     ),
 )
 async def send_brief(dispatch_id: str):
@@ -163,21 +169,31 @@ async def send_brief(dispatch_id: str):
 
     map_link = _map_link(card) if card.geo_confidence > 0.3 else None
 
-    # ── FCM delivery (V1.1: add WhatsApp fallback here) ───────────────────────
+    # ── Delivery — FCM → WhatsApp → SMS ──────────────────────────────────────
+    # volunteer.phone is the E.164 number stored at registration.
+    # volunteer.language_pref doubles as the channel preference signal for now;
+    # a dedicated preferred_channel field can be added to Volunteer when needed.
     delivery = await deliver_brief(
         brief_text=dispatch.brief_text,
         map_link=map_link,
         volunteer_id=volunteer.id,
         dispatch_id=dispatch_id,
         fcm_token=getattr(volunteer, "fcm_token", None),
+        volunteer_phone=volunteer.phone or None,                     # ← WIRED IN
+        preferred_channel=getattr(volunteer, "preferred_channel", "whatsapp"),  # ← WIRED IN
     )
 
-    # Always mark sent — brief visible in-app on next open even if push failed
+    # Always mark sent — brief still visible on next app open even if push failed
     dispatch.brief_status = "sent"
     await dispatch_repo.update(dispatch)
 
     level = logger.info if delivery.success else logger.warning
-    level(f"Brief send: dispatch={dispatch_id} success={delivery.success} error={delivery.error}")
+    level(
+        f"Brief send: dispatch={dispatch_id} "
+        f"channel={delivery.channel.value} "
+        f"success={delivery.success} "
+        f"error={delivery.error}"
+    )
 
     return BriefSentResponse(
         dispatch_id=dispatch_id,

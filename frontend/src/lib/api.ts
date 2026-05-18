@@ -102,6 +102,26 @@ export interface Volunteer {
 export const submitText = (text: string, submitter_id?: string) =>
   api.post<IntakeResult>('/intake/text', { text, submitter_id })
 
+export const submitImage = (file: File, submitter_id?: string) => {
+  const form = new FormData()
+  form.append('file', file)
+  if (submitter_id) form.append('submitter_id', submitter_id)
+  return api.post<IntakeResult>('/intake/image', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 60000,
+  })
+}
+
+export const submitVoice = (blob: Blob, submitter_id?: string) => {
+  const form = new FormData()
+  form.append('file', blob, 'recording.webm')
+  if (submitter_id) form.append('submitter_id', submitter_id)
+  return api.post<IntakeResult>('/intake/voice', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 60000,
+  })
+}
+
 export const getNeedCard = (id: string) =>
   api.get<NeedCard>(`/needcards/${id}`)
 
@@ -137,6 +157,31 @@ export const getVolunteer = (volunteer_id: string) =>
 export const getVolunteerHistory = (volunteer_id: string) =>
   api.get<DispatchRecord[]>(`/volunteers/${volunteer_id}/history`)
 
+export interface VolunteerListResponse {
+  volunteers: Volunteer[]
+  total: number
+  is_seed: boolean
+}
+
+export const listVolunteers = (limit = 100) =>
+  api.get<VolunteerListResponse>(`/volunteers?limit=${limit}`)
+
+export interface VolunteerCreate {
+  name: string
+  phone: string
+  language_pref: string
+  skills: string[]
+  current_lat: number
+  current_lng: number
+  max_radius_km: number
+}
+
+export const createVolunteer = (body: VolunteerCreate) =>
+  api.post<Volunteer>('/volunteers', body)
+
+export const updateVolunteer = (volunteer_id: string, body: Partial<{ availability: string; skills: string[]; current_lat: number; current_lng: number; max_radius_km: number; language_pref: string }>) =>
+  api.patch<Volunteer>(`/volunteers/${volunteer_id}`, body)
+
 // ── New endpoints (Phase 2) ────────────────────────────────────────────────
 
 export interface QuickDispatchResponse {
@@ -162,4 +207,101 @@ export interface DecayRunResponse {
 export const runDecay = () =>
   api.post<DecayRunResponse>('/admin/run-decay')
 
+// ── Step 5A — Events + Debrief API calls ──────────────────────────────────────
+// Append these to the bottom of api.ts (above the default export)
+
+export interface EventSummary {
+  event_id: string
+  total_cards: number
+  open_count: number
+  fulfilled_count: number
+  earliest_card: string | null
+  latest_card: string | null
+  has_debrief: boolean
+}
+
+export interface DebriefResponse {
+  event_id: string
+  brief_text: string
+  total_cards: number
+  fulfilled_count: number
+  fulfillment_rate: number
+  generation_failed: boolean
+  prompt_version: string
+  generated_at: string
+}
+
+// List all known event clusters
+export const listEvents = () =>
+  api.get<EventSummary[]>('/events')
+
+// Generate (or regenerate) a post-crisis intelligence brief
+export const generateDebrief = (event_id: string) =>
+  api.post<DebriefResponse>(`/events/${encodeURIComponent(event_id)}/debrief`)
+
+// Fetch the last stored debrief for an event
+export const getDebrief = (event_id: string) =>
+  api.get<DebriefResponse>(`/events/${encodeURIComponent(event_id)}/debrief`)
+
+// List all NeedCards in an event cluster
+export const getEventCards = (event_id: string) =>
+  api.get(`/events/${encodeURIComponent(event_id)}/cards`)
+
+// Assign a NeedCard to an event cluster (PATCH needcard)
+// Note: backend must expose PATCH /needcards/{id} or use a direct Firestore write
+export const assignEventId = (needcard_id: string, event_id: string) =>
+  api.patch(`/needcards/${needcard_id}`, { event_id })
+
 export default api
+
+// ── Auth / registration calls ──────────────────────────────────────────────
+
+export interface MeResponse {
+  uid: string
+  email: string
+  display_name: string
+  role: string
+  org_id: string | null
+  is_active: boolean
+}
+
+export interface NGORegisterPayload {
+  uid: string
+  email: string
+  display_name: string
+  org_name: string
+  contact_phone: string
+  address: string
+  city: string
+  state: string
+  registration_number: string
+  focus_areas: string[]
+}
+
+export interface NGORegisterResponse {
+  user_uid: string
+  role: string
+  org_id: string
+  org_status: string
+}
+
+export const registerNGO = (body: NGORegisterPayload) =>
+  api.post<NGORegisterResponse>('/auth/register/ngo', body)
+
+export const registerVolunteerUser = (body: { uid: string; email: string; display_name: string }) =>
+  api.post('/auth/register/volunteer', body)
+
+export const getMe = () =>
+  api.get<MeResponse>('/auth/me')
+
+export const getMyOrg = () =>
+  api.get('/auth/me/org')
+
+export const listPendingOrgs = () =>
+  api.get('/admin/orgs?status_filter=pending')
+
+export const approveOrg = (org_id: string) =>
+  api.post(`/admin/orgs/${org_id}/approve`, {})
+
+export const rejectOrg = (org_id: string) =>
+  api.post(`/admin/orgs/${org_id}/reject`, {})

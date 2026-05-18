@@ -162,3 +162,29 @@ async def _transcribe_api(
         language=lang,
         duration_s=elapsed,
     )
+
+async def transcribe_bytes(audio_bytes: bytes, content_type: str = "audio/ogg") -> str:
+    """
+    Thin wrapper for WhatsApp channel — maps MIME type to filename extension,
+    calls transcribe_audio, returns plain transcript string or empty string on failure.
+
+    Twilio sends WhatsApp voice notes as audio/ogg (Opus codec).
+    """
+    ext_map = {
+        "audio/ogg":  "recording.ogg",
+        "audio/mpeg": "recording.mp3",
+        "audio/mp4":  "recording.m4a",
+        "audio/wav":  "recording.wav",
+        "audio/webm": "recording.webm",
+        "audio/amr":  "recording.amr",
+    }
+    # Normalise — Twilio sometimes sends "audio/ogg; codecs=opus"
+    base_type = content_type.split(";")[0].strip().lower()
+    filename = ext_map.get(base_type, "recording.ogg")
+
+    try:
+        result = await transcribe_audio(audio_bytes, filename)
+        return result.text.strip()
+    except Exception as e:
+        logger.warning(f"transcribe_bytes failed ({content_type}): {e}")
+        return ""

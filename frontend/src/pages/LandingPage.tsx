@@ -48,9 +48,10 @@ const HERO_IMAGE = heroImg
 const SECTION_IMAGE_1 = section1Img
 const SECTION_IMAGE_2 = section2Img
 
-export function LandingPage({ onEnterDashboard, onEnterVolunteer }: {
+export function LandingPage({ onEnterDashboard, onEnterVolunteer, onRegisterNGO }: {
   onEnterDashboard: () => void
   onEnterVolunteer: () => void
+  onRegisterNGO?: () => void
 }) {
   const [tickerIdx, setTickerIdx] = useState(0)
   const [hoveredCard, setHoveredCard] = useState<number | null>(null)
@@ -148,7 +149,7 @@ export function LandingPage({ onEnterDashboard, onEnterVolunteer }: {
             fontFamily: "'DM Mono', monospace", fontSize: 10,
             letterSpacing: '0.07em', textTransform: 'uppercase',
             cursor: 'pointer', borderRadius: 2, fontWeight: 600,
-          }}>NGO Dashboard →</button>
+          }}>Command Centre →</button>
         </div>
       </nav>
 
@@ -210,7 +211,7 @@ export function LandingPage({ onEnterDashboard, onEnterVolunteer }: {
               fontFamily: "'DM Mono', monospace", fontSize: 12,
               letterSpacing: '0.07em', textTransform: 'uppercase',
               borderRadius: 2, fontWeight: 500,
-            }}>Open NGO Dashboard</button>
+            }}>Open Command Centre</button>
             <button className="btn-ghost" onClick={onEnterVolunteer} style={{
               padding: '16px 38px', background: 'transparent',
               color: 'rgba(255,255,255,0.8)',
@@ -457,7 +458,7 @@ export function LandingPage({ onEnterDashboard, onEnterVolunteer }: {
               fontFamily: "'DM Mono', monospace", fontSize: 11,
               letterSpacing: '0.07em', textTransform: 'uppercase',
               borderRadius: 2, fontWeight: 600,
-            }}>Open NGO Dashboard →</button>
+            }}>Open Command Centre →</button>
             <button className="btn-ghost" onClick={onEnterVolunteer} style={{
               padding: '16px 34px', background: 'transparent',
               color: 'rgba(255,255,255,0.8)',

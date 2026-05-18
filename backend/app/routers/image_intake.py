@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
-from app.services.gemini_ocr_service import extract_text_from_image
+from app.services.ocr_service import extract_text_from_image
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/intake", tags=["intake"])

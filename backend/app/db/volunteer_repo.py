@@ -38,6 +38,25 @@ async def update_fields(volunteer_id: str, fields: dict) -> None:
     db.collection(COL_VOLUNTEERS).document(volunteer_id).update(fields)
 
 
+async def list_all(limit: int = 100) -> list[Volunteer]:
+    """
+    Return up to `limit` volunteers ordered by created_at desc.
+    Falls back to in-memory seed pool when collection is empty (dev/demo).
+    """
+    db = get_db()
+    docs = (
+        db.collection(COL_VOLUNTEERS)
+        .order_by("created_at", direction="DESCENDING")
+        .limit(limit)
+        .stream()
+    )
+    volunteers = [Volunteer.from_firestore(d.id, d.to_dict()) for d in docs]
+    if not volunteers:
+        from app.db.seed_volunteers import SEED_VOLUNTEERS
+        return list(SEED_VOLUNTEERS)
+    return volunteers
+
+
 async def find_available_in_geohashes(geohash_neighbors: list[str]) -> list[Volunteer]:
     """
     Query available volunteers whose geohash_5 is in the neighbor set.

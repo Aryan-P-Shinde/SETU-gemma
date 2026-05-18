@@ -19,7 +19,12 @@ async def create(card: NeedCard) -> str:
     """Write a new NeedCard. Returns the document ID."""
     db = get_db()
     doc_ref = db.collection(COL_NEED_CARDS).document(card.id)
-    doc_ref.set(card.to_firestore())
+    
+    doc = card.to_firestore()
+    if hasattr(card, "_predictive_meta") and card._predictive_meta:
+        doc.update(card._predictive_meta)
+    
+    doc_ref.set(doc)
     logger.info(f"NeedCard created: {card.id} type={card.need_type} urgency={card.urgency_score_eff}")
     return card.id
 
@@ -178,3 +183,13 @@ async def update_embedding(card_id: str, embedding: list[float]) -> None:
         "embedding": embedding,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     })
+
+async def set_event_id(card_id: str, event_id: str) -> None:
+    """Assign a NeedCard to an event cluster. Idempotent."""
+    from datetime import datetime, timezone
+    db = get_db()
+    db.collection(COL_NEED_CARDS).document(card_id).update({
+       "event_id": event_id,
+       "updated_at": datetime.now(timezone.utc).isoformat(),
+    })
+    logger.info(f"NeedCard {card_id} assigned to event {event_id}")
