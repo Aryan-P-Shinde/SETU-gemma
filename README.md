@@ -378,6 +378,8 @@ cd frontend && npm run build
 firebase deploy --only hosting
 ```
 
+Due to billing requirements for Cloud Run, a live hosted instance is not included; however, the system is fully reproducible locally with the provided setup
+
 ---
 
 ## How Gemma 4 Is Used
